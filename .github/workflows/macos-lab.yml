@@ -220,7 +220,7 @@ jobs:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
         run: |
-                    perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h && for f in package/ShengExternalDisplay.cpp package/ShengDisplayStandby.cpp porting.toml scripts/build-gop-legacy-display-27.py; do curl -fsSL "https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/ddeab4c3fb5f94edc5857e05153d5e18dbc9789a/$f" -o "../device/$f"; done && ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
+          perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h && for f in package/ShengExternalDisplay.cpp package/ShengDisplayStandby.cpp porting.toml scripts/build-gop-legacy-display-27.py; do curl -fsSL "https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/ddeab4c3fb5f94edc5857e05153d5e18dbc9789a/$f" -o "../device/$f"; done && ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           if [ '${{ inputs.root_storage }}' = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
