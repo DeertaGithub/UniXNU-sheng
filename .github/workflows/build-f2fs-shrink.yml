@@ -1,0 +1,19 @@
+name: build-f2fs-shrink
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build static aarch64 helper
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          curl -sSL -o f2fs-shrink.c https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/dual_sys/f2fs-shrink.c
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror f2fs-shrink.c -o f2fs-shrink
+          file f2fs-shrink
+          sha256sum f2fs-shrink
+      - uses: actions/upload-artifact@v4
+        with:
+          name: f2fs-shrink
+          path: f2fs-shrink
