@@ -220,8 +220,7 @@ jobs:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
         run: |
-          perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h && python3 -c "from pathlib import Path;p=Path('../device/package/ShengExternalDisplay.cpp');s=p.read_text();h='inline int extBackgroundOnlyState(uint32_t u,uint32_t d,uint32_t b){const uint32_t k=0x8000000fU;if(((u|d)&~k)||(u&~d))return 0;return (u&0x80000000U)!=0U&&(d&0x80000000U)!=0U&&b!=0U;}
-';s=s.replace('inline bool extIsHalf(',h+'inline bool extIsHalf(',1).replace('native_legacy_background_only_state(bm0, bm1, bm2)','extBackgroundOnlyState(bm0, bm1, bm2)');p.write_text(s)" && ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
+          perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h && python3 -c "from pathlib import Path;p=Path('../device/package/ShengExternalDisplay.cpp');s=p.read_text();h='inline int extBackgroundOnlyState(uint32_t u,uint32_t d,uint32_t b){const uint32_t k=0x8000000fU;if(((u|d)&~k)||(u&~d))return 0;return (u&0x80000000U)!=0U&&(d&0x80000000U)!=0U&&b!=0U;}';s=s.replace('inline bool extIsHalf(',h+'inline bool extIsHalf(',1).replace('native_legacy_background_only_state(bm0, bm1, bm2)','extBackgroundOnlyState(bm0, bm1, bm2)');p.write_text(s)" && ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           if [ '${{ inputs.root_storage }}' = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
