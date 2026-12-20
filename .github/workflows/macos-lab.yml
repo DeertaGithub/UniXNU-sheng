@@ -232,9 +232,10 @@ jobs:
           PY
           perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
-          perl -pi -e "s/nm = tool\('llvm-nm'\)/nm = '\/usr\/bin\/nm'/g" scripts/patch-xnu-entry-probe.py
+          curl -fsSL https://raw.githubusercontent.com/DeertaGithub/UniXNU-sheng/0040ee10d2acb2a434990dbe151b0ac5752825db/scripts/scripts/patch_probe_symbols.py/patch_probe_symbols.py -o /tmp/patch_probe_symbols.py
+          python3 /tmp/patch_probe_symbols.py scripts/patch-xnu-entry-probe.py
           ./unixnu fetch --os macos-27
-          find out -path '*/tree/scripts/patch-xnu-entry-probe.py' -exec perl -pi -e "s/nm = tool\('llvm-nm'\)/nm = '\/usr\/bin\/nm'/g" {} +
+          find out -path '*/tree/scripts/patch-xnu-entry-probe.py' -exec python3 /tmp/patch_probe_symbols.py {} +
           curl -fsSL https://raw.githubusercontent.com/DeertaGithub/UniXNU-sheng/022f5d1bd5be602924458ddddf59cb761fa5ac3e/scripts/scripts/patch_rd_probe.py -o /tmp/patch_rd_probe.py
           python3 /tmp/patch_rd_probe.py package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
           if [ '${{ inputs.root_storage }}' = true ]; then
