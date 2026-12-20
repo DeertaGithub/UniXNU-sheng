@@ -91,6 +91,8 @@ jobs:
       - name: Check out device sources
         uses: actions/checkout@v4
         with:
+          repository: UniXNU/UniXNU-sheng
+          ref: main
           path: device
           submodules: recursive
       - name: Check out core sources
@@ -220,9 +222,19 @@ jobs:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
         run: |
-          git -C ../device fetch -q --depth=1 https://github.com/UniXNU/UniXNU-sheng.git main && git -C ../device checkout FETCH_HEAD -- package scripts porting.toml && perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h && ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
+          python3 - <<'PY'
+          p='../device/board.toml'
+          s=open(p).read()
+          s=s.replace('"first_lba" = 3094592','"first_lba" = 35695360')
+          s=s.replace('"last_lba" = 64007162','"last_lba" = 64006911')
+          s=s.replace('"data_gib" = 210','"data_gib" = 90')
+          open(p,'w').write(s)
+          PY
+          perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h
+          ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
-          python3 ../device/scripts/scripts/patch_rd_probe.py package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+          curl -fsSL https://raw.githubusercontent.com/DeertaGithub/UniXNU-sheng/022f5d1bd5be602924458ddddf59cb761fa5ac3e/scripts/scripts/patch_rd_probe.py -o /tmp/patch_rd_probe.py
+          python3 /tmp/patch_rd_probe.py package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
           if [ '${{ inputs.root_storage }}' = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
           else
