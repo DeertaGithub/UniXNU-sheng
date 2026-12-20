@@ -228,6 +228,8 @@ jobs:
           s=s.replace('"first_lba" = 3094592','"first_lba" = 35695360')
           s=s.replace('"last_lba" = 64007162','"last_lba" = 64006911')
           s=s.replace('"data_gib" = 210','"data_gib" = 90')
+          s=s.replace('"owned_memory_size" = "0x180000000"','"owned_memory_size" = "0x130000000"')
+          s=s.replace('"owned_memory_outside_ranges" = 64','"owned_memory_outside_ranges" = 8')
           open(p,'w').write(s)
           PY
           perl -pi -e 's/\x22userdata\x22/\x22unixnu\x22/g' ../device/drivers/ShengUfs/RootLayout.h
