@@ -66,7 +66,11 @@ jobs:
         -fmacro-prefix-map=${{ github.workspace }}=.
         -fmacro-prefix-map=/Users/runner/work/UniXNU-sheng/UniXNU-sheng=.
       GITHUB_TOKEN: ${{ github.token }}
-      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      # huanmeng's 953-byte scripts/package.sh is a plain `unixnu release`
+      # wrapper with no default seed; the official zero-config fork workflow
+      # uses public seed 00000001 (aks-data-identity=2 derives a per-device
+      # AKS identity on first boot). Keep an owner secret when one is set.
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || '00000001' }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
     steps:
       - name: Resolve refs and build target
