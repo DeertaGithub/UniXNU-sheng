@@ -330,10 +330,10 @@ jobs:
         run: |
           scripts/package.sh \
             --os macos-27 \
-            --page-size "${{ inputs.page_size }}" \
-            --ram "${{ inputs.ram }}" \
+            
+            
             --gpu-backend native \
-            --unixnu ../UniXNU \
+            
             --uefi ../uefi-sheng
 
       - name: Build root storage
