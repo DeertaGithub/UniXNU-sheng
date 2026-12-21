@@ -297,13 +297,19 @@ jobs:
           # huanmeng already ships the 12 GiB-unit 9 GiB window (0x240000000 +
           # owned_memory_floor 0x8C0000000); do NOT rewrite it to the v21 value.
           assert '"owned_memory_size" = "0x240000000"' in s
+          # The fingerprint runtime needs two owner-supplied stock signed TAs
+          # (fpcsheng.mbn / keymint.mbn, strict SHA-256 in firmware/fingerprint/manifest.json).
+          # They live only in a local OS3.0.305.0.WNXMIXM dump and MUST NOT be committed.
+          # CI has no such dump, so build the identical image without that service.
+          assert '"fingerprint" = true' in s
+          s = s.replace('"fingerprint" = true', '"fingerprint" = false')
           lines = s.splitlines(keepends=True)
           found = False
           for i, l in enumerate(lines):
               if l.startswith('"kernel_args"') and 'vm_compression_limit' in l:
                   l = l.replace('"dpu-scanout=2", ', '')
                   l = l.replace('"aks-sls=3", ', '')
-                  l = l.replace('"fingerprint=1"', '"fingerprint=1", "platform-sleep=1"')
+                  l = l.replace('"fingerprint=1"', '"platform-sleep=1"')
                   lines[i] = l
                   found = True
                   print('macOS kernel_args patched')
