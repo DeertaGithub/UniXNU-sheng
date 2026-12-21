@@ -329,12 +329,12 @@ jobs:
         working-directory: device
         run: |
           scripts/package.sh \
-            --os macos-27 \
+            --os macos-27 --gpu-backend native --uefi ../uefi-sheng
             \
             \
-            --gpu-backend native \
+            #
             \
-            --uefi ../uefi-sheng
+            #
 
       - name: Build root storage
         if: inputs.root_storage
