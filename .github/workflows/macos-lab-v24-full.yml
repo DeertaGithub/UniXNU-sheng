@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
+  group: macos-lab-v24e-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
   cancel-in-progress: false
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
 
   images:
     if: ${{ !inputs.export_build_inputs }}
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 360
     env:
       UNIXNU_IPSW_JOBS: 16
