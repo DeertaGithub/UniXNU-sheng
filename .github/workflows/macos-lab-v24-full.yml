@@ -1,4 +1,4 @@
-name: sheng macOS lab v24 full-huanmeng-108g
+name: sheng macOS lab v24m full-huanmeng-108g v4-transport
 
 on:
   workflow_dispatch:
@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-lab-v24e-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
+  group: macos-lab-v24m-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
   cancel-in-progress: false
 
 jobs:
@@ -332,9 +332,26 @@ jobs:
                   print('macOS kernel_args patched')
                   break
           assert found, 'macOS kernel_args line not found'
+          # v24m: this unit's ABL boots boot_b as Android boot header v4, with the
+          # UNXNFAT1 FAT payload embedded in the kernel field. The huanmeng
+          # snapshot pins a v0 board/bootshim/ramdisk-dxe; enable the v4
+          # transport without changing any kernel, driver or root-storage pin.
+          idx = next(i for i, l in enumerate(lines) if l.strip() == '["bootimg"."image"]')
+          assert not any(l.strip().startswith('header_version') for l in lines)
+          lines[idx+1:idx+1] = ['header_version = 4\n',
+                                'embed_ramdisk_in_kernel = true\n']
           open(p, 'w').write(''.join(lines))
-          print('board.toml adapted to 108 GiB unixnu partition')
+          print('board.toml adapted to 108 GiB unixnu partition + v4 embedded payload')
           PY
+          CORE=https://raw.githubusercontent.com/UniXNU/UniXNU/f10b5e9b94ddc22e310d7289b1186e2e74b65da6
+          UEFI=https://raw.githubusercontent.com/UniXNU/uefi-sheng/39e7a6ea91b80941cdf9e1dafaad7264909c2d06
+          curl -fsSL "$CORE/scripts/unixnu/bootimg.py" -o scripts/unixnu/bootimg.py
+          curl -fsSL "$CORE/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c" -o package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+          curl -fsSL "$UEFI/BootShim/BootShim.S" -o ../uefi-sheng/BootShim/BootShim.S
+          grep -q 'embed_ramdisk_in_kernel' scripts/unixnu/bootimg.py
+          grep -q '0xA70FF000' package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+          grep -q '0xA70FF000' ../uefi-sheng/BootShim/BootShim.S
+          echo 'v4 embedded transport sources staged'
           # Upstream llvm-nm still aborts on MH_FILESET kernel.macho; pure-python symbol parse.
           curl -fsSL https://raw.githubusercontent.com/DeertaGithub/UniXNU-sheng/0040ee10d2acb2a434990dbe151b0ac5752825db/scripts/scripts/patch_probe_symbols.py/patch_probe_symbols.py -o /tmp/patch_probe_symbols.py
           python3 /tmp/patch_probe_symbols.py scripts/patch-xnu-entry-probe.py
