@@ -1,0 +1,759 @@
+name: sheng macOS lab v24k full-huanmeng-108g +fingerprint
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: UniXNU core branch or commit (empty matches this branch if present, else main)
+        type: string
+        default: ""
+      page_size:
+        description: CPU page size (16k default 16K/4K hybrid; 4k optional)
+        type: choice
+        options: ["16k", "4k"]
+        default: "16k"
+      ram:
+        description: UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)
+        type: choice
+        options: ["all", "8gb", "12gb", "16gb"]
+        default: "all"
+      root_storage:
+        description: Build the userdata root image
+        type: boolean
+        default: true
+      export_build_inputs:
+        description: Export cached XNU objects and the SDK for a local build
+        type: boolean
+        default: false
+      kernel_cache_key:
+        description: Kernel cache to export
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-lab-v24k-intel-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
+  cancel-in-progress: false
+
+jobs:
+  local-inputs:
+    if: inputs.export_build_inputs
+    uses: ./.github/workflows/export-kernel-cache.yml
+    with:
+      cache_key: ${{ inputs.kernel_cache_key }}
+      config_dir: ${{ inputs.page_size == '4k' && 'sheng_macos_4k' || 'sheng_macos' }}
+
+  images:
+    if: ${{ !inputs.export_build_inputs }}
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      UNIXNU_IPSW_JOBS: 16
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      # macOS 27 XnuPrelink has a hard 0x1db000 limit for the native __TEXT
+      # non-code sections inside __PRELINK_TEXT. In CI the absolute __FILE__
+      # strings are ~110 B each; stripping the workspace prefix is the same
+      # -fmacro-prefix-map technique huanmeng uses for RELEASE builds and frees
+      # more than the 0x858 B we were over. Keep the upstream warning flags.
+      XNU_EXTRA_CFLAGS: >-
+        -Wno-reserved-identifier -Wno-pre-c11-compat
+        -Wno-missing-designated-field-initializers -Wno-suggest-override
+        -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override
+        -Wno-ms-bitfield-padding
+        -fmacro-prefix-map=${{ github.workspace }}=.
+        -fmacro-prefix-map=/Users/runner/work/UniXNU-sheng/UniXNU-sheng=.
+      GITHUB_TOKEN: ${{ github.token }}
+      # huanmeng's 953-byte scripts/package.sh is a plain `unixnu release`
+      # wrapper with no default seed; the official zero-config fork workflow
+      # uses public seed 00000001 (aks-data-identity=2 derives a per-device
+      # AKS identity on first boot). Keep an owner secret when one is set.
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || '00000001' }}
+      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+    steps:
+      - name: Resolve refs and build target
+        id: refs
+        env:
+          INPUT_CORE_REF: ${{ inputs.core_ref }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          PAGE_SIZE: ${{ inputs.page_size }}
+        run: |
+          resolve_ref() {
+            local repo="$1"
+            local override="$2"
+            if [ -n "$override" ]; then
+              echo "$override"
+              return
+            fi
+            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
+              echo "$BRANCH_NAME"
+            else
+              echo "main"
+            fi
+          }
+          CORE_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_CORE_REF")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
+          DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
+          {
+            echo "core_ref=$CORE_REF"
+            echo "nativemetal_ref=$NATIVEMETAL_REF"
+            echo "cfg_dir=$CFG_DIR"
+            echo "defconfig=$DEFCONFIG"
+            echo "work_dir=UniXNU/out/sheng/macos-27.3-26C5035r/$CFG_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          repository: zus12873/UniXNU-sheng
+          ref: 367aba21016358c0ad2ce2d08fef32a514ab0136
+          path: device
+          submodules: recursive
+      - name: Check out core sources
+        uses: actions/checkout@v4
+        with:
+          repository: zus12873/UniXNU
+          ref: 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa
+          path: UniXNU
+          submodules: recursive
+      - name: Check out NativeMetal sources
+        uses: actions/checkout@v4
+        with:
+          repository: zus12873/NativeMetal
+          ref: 075856095fb2deae8e5b3e92da80a7fcae8124ed
+          path: NativeMetal
+      - name: Check out firmware sources
+        uses: actions/checkout@v4
+        with:
+          repository: zus12873/uefi-sheng
+          ref: ec496e3ff2d4edf7df3fb06800397f44d776820c
+          path: uefi-sheng
+          submodules: false
+      - name: Check out SM8550 common sources
+        uses: actions/checkout@v4
+        with:
+          repository: zus12873/UniXNU-sm8550-common
+          ref: 2dc650ca76ae38715cd0712e60a44b14fe251745
+          path: UniXNU-sm8550-common
+      - name: Pin submodules to huanmeng snapshot
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/zus12873/unixnu-huanmeng/main/manifest/repos-sync.json -o /tmp/huanmeng-manifest.json
+          python3 - <<'PY'
+          import json, subprocess
+          manifest = json.load(open('/tmp/huanmeng-manifest.json'))
+          roots = {'UniXNU': 'UniXNU', 'UniXNU-sheng': 'device'}
+          for entry in manifest['repositories']:
+              if entry['kind'] != 'submodule':
+                  continue
+              top, sub = entry['path'].split('/', 1)
+              path = roots[top] + '/' + sub
+              commit, url = entry['commit'], entry['fork_url']
+              subprocess.run(['git', '-C', path, 'fetch', '--depth', '1', url, commit],
+                             check=True, capture_output=True, text=True)
+              subprocess.run(['git', '-C', path, 'checkout', '--detach', commit],
+                             check=True, capture_output=True, text=True)
+              print('pinned', path, commit[:10])
+          PY
+      - name: Verify full huanmeng snapshot (strict, all manifest entries)
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          m = json.load(open('/tmp/huanmeng-manifest.json'))
+          roots = {
+              'UniXNU': 'UniXNU',
+              'UniXNU-sheng': 'device',
+              'uefi-sheng': 'uefi-sheng',
+              'NativeMetal': 'NativeMetal',
+              'UniXNU-sm8550-common': 'UniXNU-sm8550-common',
+          }
+          checked, skipped, bad = 0, [], []
+          for e in m['repositories']:
+              p = e['path']
+              if e['kind'] == 'top_level':
+                  path, label = roots.get(p), p
+              else:
+                  top, sub = p.split('/', 1)
+                  path, label = (roots[top] + '/' + sub), p
+              if path is None:
+                  skipped.append(label + ' (docs mirror, not needed to build)')
+                  continue
+              r = subprocess.run(['git', '-C', path, 'rev-parse', 'HEAD'],
+                                 capture_output=True, text=True)
+              head = r.stdout.strip()
+              if head != e['commit']:
+                  bad.append(f'{label}: HEAD={head[:12]} expected={e["commit"][:12]}')
+              else:
+                  checked += 1
+                  print('OK  ', label, e['commit'][:12])
+          print(f'verified {checked} pinned repositories, skipped {skipped}')
+          if bad:
+              raise SystemExit('PIN MISMATCH://n' + '\n'.join(bad))
+          PY
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Restore build inputs
+        id: build-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          path: |
+            UniXNU/out/feeds
+            NativeMetal/target
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+
+      - name: Install build tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="1.98.0"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+      - name: Identify kernel SDK cache
+        id: kernel-sdk
+        env:
+          PAGE_SIZE: ${{ inputs.page_size }}
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os, subprocess
+          from pathlib import Path
+          version = (
+              subprocess.check_output(['xcodebuild', '-version'])
+              + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
+              + os.environ['PAGE_SIZE'].encode()
+          )
+          key = f"sheng-macos27-kernel-v2-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+              output.write('key=' + key + '\n')
+          PYTHON
+
+      - name: Restore kernel compile records
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
+          restore-keys: ${{ steps.kernel-sdk.outputs.key }}-
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+
+      - name: Stage owner-supplied fingerprint TAs
+        working-directory: UniXNU
+        env:
+          FP_DIR: ../device/.cache/firmware/qcom/sm8550/sheng
+        run: |
+          python3 - <<'PY'
+          #!/usr/bin/env python3
+          """Reconstruct the two owner-supplied stock signed fingerprint TAs from the
+          public OS3.0.305.0.WNXMIXM OTA, using HTTP Ranges only.
+
+          huanmeng's firmware/fingerprint/manifest.json requires fpcsheng.mbn (2232408 B)
+          and keymint.mbn (409688 B) with strict SHA-256. Both live only in an owner dump:
+            * modem:/image/fpcsheng.b00..b08  -> ELF rebuilt from program headers
+            * keymaster partition first 409688 B -> keymint.mbn
+          This never commits a proprietary blob: the CI job downloads a few MiB of an
+          official public OTA and verifies the bytes against the pinned manifest hashes.
+
+          Usage: FP_DIR=<dir> python3 stage_owner_fingerprint_tas.py
+          """
+          import hashlib
+          import http.client
+          import json
+          import lzma
+          import os
+          import struct
+          import sys
+          import time
+          from collections import OrderedDict
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          OTA = os.environ.get('OTA_URL',
+              'https://cdnorg.d.miui.com/OS3.0.305.0.WNXMIXM/'
+              'sheng_global-ota_full-OS3.0.305.0.WNXMIXM-user-16.0-3204ae8732.zip')
+          FP_DIR = Path(os.environ.get('FP_DIR', 'out/owner_tas'))
+          BS = 4096
+
+          EXPECT = {
+              'fpcsheng.mbn': (2232408, [
+                  'ef54dbfa38d5a44907a3ca1063665e64c385dbbb73716a8adbdb94713a9f33c0',
+                  '05c6e5993462268326940f75d544e6ab1f4cb88b7e47cc65960870b2132584e5']),
+              'keymint.mbn': (409688, [
+                  '0944104c72f9f4e687f4da08cf4c29085d91690ac9f80f0655c70697eeff78a2',
+                  '088d31b0a455492bd81011c68d3deb7101e717da0d7f4a27295851639d60cc45']),
+          }
+
+
+          class RangeFile:
+              def __init__(self, url):
+                  u = urlsplit(url)
+                  self.host, self.path = u.netloc, u.path
+                  self.conn = http.client.HTTPSConnection(self.host, timeout=90)
+                  h = self.get(0, 1, headers=True)
+                  self.size = int(h.get('Content-Range', '').split('/')[-1])
+                  print('OTA bytes', self.size, flush=True)
+
+              def get(self, start, length, headers=False, retries=5):
+                  for attempt in range(retries):
+                      try:
+                          self.conn.request('GET', self.path, headers={
+                              'Range': f'bytes={start}-{start + length - 1}',
+                              'User-Agent': 'Mozilla/5.0'})
+                          r = self.conn.getresponse()
+                          data = r.read()
+                          if r.status in (200, 206) and len(data) == length:
+                              return dict(r.getheaders()) if headers else data
+                          raise OSError(f'HTTP {r.status} got {len(data)} want {length}')
+                      except Exception as e:
+                          print('range retry', attempt, start, length, e, flush=True)
+                          self.conn.close()
+                          self.conn = http.client.HTTPSConnection(self.host, timeout=90)
+                          time.sleep(1 + attempt)
+                  raise OSError('range failed')
+
+
+          def varint(d, i):
+              v, s = 0, 0
+              while True:
+                  b = d[i]; i += 1
+                  v |= (b & 0x7f) << s
+                  if not b & 0x80:
+                      return v, i
+                  s += 7
+
+
+          def proto_fields(d):
+              out, i = [], 0
+              while i < len(d):
+                  try:
+                      key, i = varint(d, i)
+                  except IndexError:
+                      break
+                  num, wire = key >> 3, key & 7
+                  if wire == 0:
+                      v, i = varint(d, i)
+                  elif wire == 1:
+                      v, i = d[i:i + 8], i + 8
+                  elif wire == 2:
+                      n, i = varint(d, i)
+                      v, i = d[i:i + n], i + n
+                  elif wire == 5:
+                      v, i = d[i:i + 4], i + 4
+                  else:
+                      break
+                  out.append((num, wire, v))
+              return out
+
+
+          def payload(f):
+              tail_len = min(f.size, 131072)
+              tail = f.get(f.size - tail_len, tail_len)
+              eocd = tail.rfind(b'PK\x05\x06')
+              assert eocd >= 0, 'EOCD not found'
+              (_, disk, cd_disk, n_here, n_total, cd_size, cd_off, comment_len) = \
+                  struct.unpack_from('<IHHHHIIH', tail, eocd)
+              if cd_off == 0xFFFFFFFF or cd_size == 0xFFFFFFFF or n_total == 0xFFFF:
+                  loc = f.get(f.size - tail_len + eocd - 20, 20)
+                  assert loc[:4] == b'PK\x06\x07', 'ZIP64 locator not found'
+                  rec = f.get(struct.unpack_from('<Q', loc, 8)[0], 56)
+                  assert rec[:4] == b'PK\x06\x06', 'ZIP64 EOCD not found'
+                  (_, rs, vm, vn, d64, cd64, nh64, nt64, cs64, co64) = \
+                      struct.unpack_from('<IQHHIIQQQQ', rec)
+                  n_total, cd_size, cd_off = nt64, cs64, co64
+              cd = f.get(cd_off, cd_size)
+              entries, i = [], 0
+              while i < len(cd) and cd[i:i + 4] == b'PK\x01\x02':
+                  (_, vm, vn, flags, method, mt, md, crc, csize, usize,
+                   nlen, elen, clen, dstart, iattr, eattr, lho) = \
+                      struct.unpack_from('<IHHHHHHIIIHHHHHII', cd, i)
+                  name = cd[i + 46:i + 46 + nlen].decode('utf-8', 'replace')
+                  entries.append((name, lho))
+                  i += 46 + nlen + elen + clen
+              assert len(entries) == n_total, ('zip entry count', len(entries), n_total)
+              pl = next((off for name, off in entries if name.endswith('payload.bin')), None)
+              assert pl is not None, 'payload.bin missing'
+              lh = f.get(pl, 30)
+              assert lh[:4] == b'PK\x03\x04'
+              (_, ver, flags, method, mt, md, crc, csize, usize, nlen, elen) = \
+                  struct.unpack_from('<IHHHHHIIIHH', lh)
+              data_off = pl + 30 + nlen + elen
+              hdr = f.get(data_off, 24)
+              assert hdr[:4] == b'CrAU', hdr[:4]
+              major, msize = struct.unpack_from('>QQ', hdr, 4)
+              pos = data_off + 20
+              sigsize = struct.unpack_from('>I', f.get(pos, 4))[0] if major >= 2 else 0
+              if major >= 2:
+                  pos += 4
+              man = f.get(pos, msize)
+              return man, pos + msize + sigsize
+
+
+          def partition_ops(man, part):
+              for n, w, v in proto_fields(man):
+                  if w != 2 or len(v) < 4:
+                      continue
+                  fs = proto_fields(v)
+                  names = [x[2] for x in fs if x[0] == 1 and x[1] == 2]
+                  if not names or names[0].decode('utf-8', 'replace') != part:
+                      continue
+                  ops = []
+                  for of, ow, ov in fs:
+                      if of != 8 or ow != 2:
+                          continue
+                      o = {k: val for k, _, val in proto_fields(ov)}
+                      if 2 not in o or 3 not in o:
+                          continue
+                      ext = [(lambda e: (e.get(1, 0), e.get(2, 0)))(
+                          {k: val for k, _, val in proto_fields(x[2])})
+                          for x in proto_fields(ov) if x[0] == 6]
+                      if ext:
+                          ops.append(dict(type=o.get(1, 0), off=o.get(2), length=o.get(3), ext=ext))
+                  return sorted(ops, key=lambda o: min(e[0] for e in o['ext']))
+              raise SystemExit('partition not found: ' + part)
+
+
+          class PartitionReader:
+              def __init__(self, f, base, ops):
+                  self.base = base
+                  self.byblock = {}
+                  for op in ops:
+                      cursor = 0
+                      for start, count in op['ext']:
+                          for b in range(start, start + count):
+                              self.byblock[b] = (op, cursor)
+                              cursor += BS
+                  self.cache = OrderedDict()
+                  self.f = f
+
+              def plain(self, op):
+                  if op['off'] in self.cache:
+                      self.cache.move_to_end(op['off'])
+                      return self.cache[op['off']]
+                  raw = self.f.get(self.base + op['off'], op['length'])
+                  data = raw if op['type'] == 0 else lzma.decompress(raw, format=lzma.FORMAT_XZ)
+                  self.cache[op['off']] = data
+                  if len(self.cache) > 24:
+                      self.cache.popitem(last=False)
+                  return data
+
+              def block(self, b):
+                  if b not in self.byblock:
+                      return None
+                  op, off = self.byblock[b]
+                  return self.plain(op)[off:off + BS]
+
+              def read(self, off, size):
+                  out = bytearray()
+                  while len(out) < size:
+                      blk = self.block((off + len(out)) // BS)
+                      if blk is None:
+                          break
+                      out += blk[(off + len(out)) % BS:]
+                  return bytes(out[:size])
+
+
+          def u16(d, o): return struct.unpack_from('<H', d, o)[0]
+          def u32(d, o): return struct.unpack_from('<I', d, o)[0]
+          def u64(d, o): return struct.unpack_from('<Q', d, o)[0]
+
+
+          def fat16_files(r):
+              bpb = r.read(0, 512)
+              bps, spc = u16(bpb, 11), bpb[13]
+              reserved, nfats, rootents = u16(bpb, 14), bpb[16], u16(bpb, 17)
+              fat16 = u16(bpb, 22)
+              fat_off = reserved * bps
+              root_off = fat_off + nfats * fat16 * bps
+              data_off = root_off + rootents * 32
+              csize = spc * bps
+              fat = r.read(fat_off, fat16 * bps)
+
+              def chain(first):
+                  out, c, seen = [], first, set()
+                  while 2 <= c < 0xfff0 and c not in seen and len(out) < 200000:
+                      seen.add(c); out.append(c); c = u16(fat, c * 2)
+                  return out
+
+              def dirents(raw):
+                  out, lfn = [], []
+                  for i in range(0, len(raw) - 31, 32):
+                      d = raw[i:i + 32]
+                      if d[0] == 0:
+                          break
+                      if d[0] == 0xe5:
+                          lfn = []; continue
+                      if d[11] == 0x0f:
+                          chunk = b''.join(d[j:j + 2] for j in (1, 3, 5, 7, 9))
+                          chunk += b''.join(d[j:j + 2] for j in range(14, 26, 2))
+                          chunk += d[28:32]
+                          lfn.append(chunk.decode('utf-16-le', 'replace').split('\x00')[0])
+                          continue
+                      if d[11] & 0x08:
+                          lfn = []; continue
+                      name = d[:8].decode('ascii', 'replace').rstrip()
+                      ext = d[8:11].decode('ascii', 'replace').rstrip()
+                      full = ''.join(reversed(lfn)) if lfn else name + ('.' + ext if ext else '')
+                      lfn = []
+                      cl = u16(d, 26) | (u16(d, 20) << 16)
+                      out.append((full, u32(d, 28), cl, d[11]))
+                  return out
+
+              def read_chain(first, size):
+                  return b''.join(r.read(data_off + (c - 2) * csize, csize) for c in chain(first))[:size]
+
+              root = dirents(r.read(root_off, rootents * 32))
+              image = next((e for e in root if e[0].lower() == 'image' and e[3] & 0x10), None)
+              assert image, '/image not found in modem FAT16'
+              raw = b''.join(r.read(data_off + (c - 2) * csize, csize) for c in chain(image[2]))
+              ents = dirents(raw)
+              print('modem:/image entries', len(ents), flush=True)
+              return ents, read_chain
+
+
+          def rebuild_elf(parts):
+              hdr = parts[0]
+              assert hdr[:4] == b'\x7fELF', 'b00 is not ELF'
+              en = '<' if hdr[5] == 1 else '>'
+              is64 = hdr[4] == 2
+              if is64:
+                  phoff, = struct.unpack_from(en + 'Q', hdr, 32)
+                  phentsize, phnum = struct.unpack_from(en + 'HH', hdr, 54)
+              else:
+                  phoff, = struct.unpack_from(en + 'I', hdr, 28)
+                  phentsize, phnum = struct.unpack_from(en + 'HH', hdr, 42)
+              phdrs = []
+              for i in range(phnum):
+                  d = hdr[phoff + i * phentsize:phoff + (i + 1) * phentsize]
+                  if is64:
+                      p_type = struct.unpack_from(en + 'I', d, 0)[0]
+                      p_offset, _, _, p_filesz = struct.unpack_from(en + 'QQQQ', d, 8)
+                  else:
+                      p_type, p_offset, _, _, p_filesz = struct.unpack_from(en + 'IIIII', d, 0)
+                  phdrs.append((p_offset, p_filesz))
+              out = bytearray(max(o + s for o, s in phdrs if s))
+              out[:len(hdr)] = hdr
+              for i, (o, s) in enumerate(phdrs):
+                  if s and i in parts:
+                      out[o:o + s] = parts[i][:s]
+              return bytes(out)
+
+
+          def verify(name, data):
+              size, allowed = EXPECT[name]
+              sha = hashlib.sha256(data).hexdigest()
+              print(name, 'bytes', len(data), 'sha256', sha, flush=True)
+              assert len(data) == size, (name, 'size mismatch', len(data), size)
+              assert sha in allowed, (name, 'hash mismatch', sha)
+              return sha
+
+
+          def main():
+              f = RangeFile(OTA)
+              man, base = payload(f)
+              modem = PartitionReader(f, base, partition_ops(man, 'modem'))
+              ents, read_chain = fat16_files(modem)
+              parts = {int(n[-2:]): read_chain(cl, size) for n, size, cl, attr in ents
+                       if n.lower().startswith('fpcsheng.b') and n[-2:].isdigit()}
+              print('fpcsheng segments', {k: len(v) for k, v in sorted(parts.items())}, flush=True)
+              assert len(parts) == 9, 'expected fpcsheng.b00..b08'
+              fpcsheng = rebuild_elf(parts)
+              keymaster = PartitionReader(f, base, partition_ops(man, 'keymaster'))
+              keymint = keymaster.read(0, EXPECT['keymint.mbn'][0])
+              FP_DIR.mkdir(parents=True, exist_ok=True)
+              for name, data in (('fpcsheng.mbn', fpcsheng), ('keymint.mbn', keymint)):
+                  verify(name, data)
+                  (FP_DIR / name).write_bytes(data)
+                  print('staged', FP_DIR / name, flush=True)
+
+
+          if __name__ == '__main__':
+              main()
+          PY
+
+      - name: Prepare installation
+        working-directory: UniXNU
+        env:
+          DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+        run: |
+          # Adapt the huanmeng snapshot to THIS unit's 108 GiB `unixnu` partition.
+          # Same values as out/wf_v21.yml; assertions make a silent no-op fail loudly.
+          python3 - <<'PY'
+          p = '../device/board.toml'
+          s = open(p).read()
+          pairs = [('"first_lba" = 3094592', '"first_lba" = 35695360'),
+                   ('"last_lba" = 64007162', '"last_lba" = 64006911'),
+                   ('"data_gib" = 210', '"data_gib" = 90')]
+          for a, b in pairs:
+              assert a in s, 'board.toml anchor missing: ' + a
+              s = s.replace(a, b)
+          # huanmeng already ships the 12 GiB-unit 9 GiB window (0x240000000 +
+          # owned_memory_floor 0x8C0000000); do NOT rewrite it to the v21 value.
+          assert '"owned_memory_size" = "0x240000000"' in s
+          lines = s.splitlines(keepends=True)
+          found = False
+          for i, l in enumerate(lines):
+              if l.startswith('"kernel_args"') and 'vm_compression_limit' in l:
+                  l = l.replace('"dpu-scanout=2", ', '')
+                  l = l.replace('"aks-sls=3", ', '')
+                  l = l.replace('"fingerprint=1"', '"fingerprint=1", "platform-sleep=1"')
+                  lines[i] = l
+                  found = True
+                  print('macOS kernel_args patched')
+                  break
+          assert found, 'macOS kernel_args line not found'
+          open(p, 'w').write(''.join(lines))
+          print('board.toml adapted to 108 GiB unixnu partition')
+          PY
+          # Upstream llvm-nm still aborts on MH_FILESET kernel.macho; pure-python symbol parse.
+          curl -fsSL https://raw.githubusercontent.com/DeertaGithub/UniXNU-sheng/0040ee10d2acb2a434990dbe151b0ac5752825db/scripts/scripts/patch_probe_symbols.py/patch_probe_symbols.py -o /tmp/patch_probe_symbols.py
+          python3 /tmp/patch_probe_symbols.py scripts/patch-xnu-entry-probe.py
+          ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
+          ./unixnu fetch --os macos-27
+          find out -path '*/tree/scripts/patch-xnu-entry-probe.py' -exec python3 /tmp/patch_probe_symbols.py {} +
+          if [ '${{ inputs.root_storage }}' = true ]; then
+            python3 ../device/scripts/prepare-macos-install.py
+          else
+            python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+          fi
+
+      - name: Build images
+        id: build-images
+        working-directory: device
+        run: |
+          scripts/package.sh \
+            --os macos-27 --gpu-backend native --uefi ../uefi-sheng
+            \
+            \
+            #
+            \
+            #
+
+      - name: Build root storage
+        if: inputs.root_storage
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
+          objects = []
+          for window in ctx.board['userdata']['windows']:
+              name = window['name']
+              objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
+          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
+          PY
+
+      - name: Stage device artifacts
+        env:
+          BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          mkdir -p artifacts
+          cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts/
+          [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts/
+          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
+            cp "$WORK_DIR/userdata/userdata-root.json" artifacts/
+            zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-macos-27-${{ inputs.page_size }}
+          path: artifacts/
+          compression-level: 0
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-logs-${{ inputs.page_size }}
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
+          retention-days: 1
+
+      - name: Save build inputs
+        if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          path: |
+            UniXNU/out/feeds
+            NativeMetal/target
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+
+      - name: Save kernel compile records
+        if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
